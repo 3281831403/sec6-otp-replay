@@ -19,40 +19,54 @@ def parse_counter(value):
     if isinstance(value, int):
         number = value
     elif isinstance(value, str):
-        if not value or not value.isdigit():
+        if not value or not all("0" <= char <= "9" for char in value):
             raise ValueError("counter must be ascii decimal digits")
+        if len(value) > 1 and value[0] == "0":
+            raise ValueError("counter must not have leading zeros")
         number = int(value)
     else:
         raise ValueError("counter must be a decimal string or an integer")
+    if not 0 <= number <= MAX_COUNTER:
+        raise ValueError("counter must be between 0 and %d" % MAX_COUNTER)
     return number
 
 
+def _resend_limit(policy):
+    limit = (policy or {}).get("resend_limit", 0)
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+        raise ValueError("resend_limit must be a non-negative integer")
+    return limit
+
+
 def _state(last, resends):
-    return {"last": int(last), "resends": int(resends)}
+    return {"last": last, "resends": resends}
 
 
 def verify_counter(counter, state, policy):
-    """Decide whether one counter may be accepted."""
+    """Decide whether one counter may be accepted.
+
+    Returns a fresh result mapping with ``ok``, ``reason`` and the next
+    ``state``; the caller's state is never modified.
+    """
     value = parse_counter(counter)
-    last = int((state or {}).get("last", -1))
-    resends = int((state or {}).get("resends", 0))
-    limit = int((policy or {}).get("resend_limit", 0))
+    limit = _resend_limit(policy)
+    current = state or {}
+    last = current.get("last", -1)
+    resends = current.get("resends", 0)
+    if value < last:
+        return {"ok": False, "reason": "replay", "state": _state(last, resends)}
     if value == last:
-        if resends > limit:
+        if resends >= limit:
             return {"ok": False, "reason": "replay", "state": _state(last, resends)}
         return {"ok": True, "reason": "resend", "state": _state(last, resends + 1)}
-    fresh = _state(value, resends)
-    if isinstance(state, dict):
-        state["last"] = value
-        state["resends"] = 0
-    return {"ok": True, "reason": "", "state": fresh}
+    return {"ok": True, "reason": "", "state": _state(value, 0)}
 
 
 def verify_sequence(counters, state, policy):
     """Verify several counters in a row against one evolving state."""
     results = []
+    current = dict(state or {})
     for counter in counters or []:
-        current = dict(state or {})
         outcome = verify_counter(counter, current, policy)
         results.append(outcome)
         if outcome["ok"]:
